@@ -138,3 +138,4 @@ UPDATE_VERSION() {
 if [ -f "$GITHUB_WORKSPACE/Scripts/PRIVATE.sh" ]; then
 	source "$GITHUB_WORKSPACE/Scripts/PRIVATE.sh"
 fi
+git clone --depth 1 https://github.com/xxosdev/luci-app-mesh ./package/luci-app-mesh
