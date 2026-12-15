@@ -38,12 +38,6 @@ FIX "theme-aurora" "$AURORA_PATH" find "$AURORA_PATH" -type f -name '*.template'
 #修改natmapt菜单位置
 NATMAPT_FILE="$PACKAGE_PATH/luci-app-natmapt/root/usr/share/luci/menu.d/luci-app-natmap.json"
 FIX "natmapt" "$NATMAPT_FILE" sed -i "s/network/services/g" "$NATMAPT_FILE"
-#移除系统菜单里的"插件"页
-PLUGINS_MENU="$FEEDS_PATH/luci/modules/luci-mod-system/root/usr/share/luci/menu.d/luci-mod-system.json"
-FIX "plugins-menu" "$PLUGINS_MENU" bash -c 'jq "del(.[\"admin/system/plugins\"])" "$1" > "$1.new" && mv "$1.new" "$1"' _ "$PLUGINS_MENU"
-
-PLUGINS_VIEW="$FEEDS_PATH/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/plugins.js"
-FIX "plugins-view" "$PLUGINS_VIEW" rm -f "$PLUGINS_VIEW"
 #状态页概览显示 CPU 频率
 CPUFREQ_INC="$FEEDS_PATH/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/15_cpufreq.js"
 CPUFREQ_ACL="$FEEDS_PATH/luci/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-cpufreq-status.json"
@@ -59,30 +53,65 @@ var FREQ_PATHS = [
 	'/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq'
 ];
 
+var mhzCache = { value: 0, at: 0 };
+
+function readSysfsFreq() {
+	return Promise.all(FREQ_PATHS.map(function(p) {
+		return L.resolveDefault(fs.read(p), '');
+	})).then(function(res) {
+		for (var i = 0; i < res.length; i++) {
+			var v = String(res[i] || '').trim();
+
+			if (/^[0-9]+$/.test(v))
+				return parseInt(v, 10);
+		}
+
+		return null;
+	});
+}
+
+function readMhzFreq() {
+	if (mhzCache.value && (Date.now() - mhzCache.at) < 20000)
+		return Promise.resolve(mhzCache.value);
+
+	return L.resolveDefault(fs.exec('/usr/sbin/mhz', [ '-c' ]), null).then(function(out) {
+		var m = out && out.stdout ? String(out.stdout).match(/([0-9]+(?:\.[0-9]+)?)/) : null;
+		var v = m ? parseFloat(m[1]) : 0;
+
+		if (v > 0) {
+			mhzCache.value = v;
+			mhzCache.at = Date.now();
+		}
+
+		return v;
+	});
+}
+
+function formatFreq(mhz) {
+	return (mhz >= 1000) ? (mhz / 1000).toFixed(2) + ' GHz' : Math.round(mhz) + ' MHz';
+}
+
 return baseclass.extend({
 	title: 'CPU 频率',
 
 	load: function() {
-		return Promise.all(FREQ_PATHS.map(function(p) {
-			return L.resolveDefault(fs.read(p), '');
-		}));
+		return readSysfsFreq().then(function(khz) {
+			if (khz != null)
+				return { mhz: khz / 1000 };
+
+			return readMhzFreq().then(function(mhz) {
+				return mhz > 0 ? { mhz: mhz, measured: true } : {};
+			});
+		});
 	},
 
 	render: function(res) {
-		var khz = null;
+		var text;
 
-		for (var i = 0; i < res.length; i++) {
-			var v = (res[i] || '').trim();
-
-			if (/^[0-9]+$/.test(v)) {
-				khz = parseInt(v, 10);
-				break;
-			}
-		}
-
-		var text = (khz != null)
-			? (khz >= 1000000 ? (khz / 1000000).toFixed(2) + ' GHz' : Math.round(khz / 1000) + ' MHz')
-			: '不支持（内核未启用 cpufreq）';
+		if (res && res.mhz)
+			text = formatFreq(res.mhz) + (res.measured ? '（mhz 实测）' : '');
+		else
+			text = '不支持（无 cpufreq，且 mhz 不可用）';
 
 		return E('table', { 'class': 'table' }, [
 			E('tr', { 'class': 'tr' }, [
@@ -97,16 +126,28 @@ EOF
 cat > "$CPUFREQ_ACL" <<'EOF'
 {
 	"luci-cpufreq-status": {
-		"description": "Grant read access to CPU frequency sysfs entries",
+		"description": "Grant read access to CPU frequency sysfs entries and mhz utility",
 		"read": {
 			"file": {
 				"/sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq": [ "read" ],
-				"/sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq": [ "read" ]
+				"/sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq": [ "read" ],
+				"/usr/sbin/mhz": [ "exec" ]
 			},
 			"ubus": {
-				"file": [ "read" ]
+				"file": [ "read", "exec" ]
 			}
 		}
 	}
 }
 EOF
+
+#移除系统菜单里的“插件”页（luci-mod-system 自带，只删菜单入口和页面文件）
+PLUGINS_MENU="$FEEDS_PATH/luci/modules/luci-mod-system/root/usr/share/luci/menu.d/luci-mod-system.json"
+FIX "plugins-menu" "$PLUGINS_MENU" bash -c 'jq "del(.[\"admin/system/plugins\"])" "$1" > "$1.new" && mv "$1.new" "$1"' _ "$PLUGINS_MENU"
+
+PLUGINS_VIEW="$FEEDS_PATH/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/plugins.js"
+FIX "plugins-view" "$PLUGINS_VIEW" rm -f "$PLUGINS_VIEW"
+
+#修复 HomeProxy 页面报 hosts.getIPHints is not a function（新版 LuCI 的 network.getHostHints() 直接返回 Hosts 实例，不能再取 .hosts）
+HP_CLIENT=$(find "$PACKAGE_PATH" "$FEEDS_PATH" -path '*luci-app-homeproxy*' -name 'client.js' -print -quit 2>/dev/null)
+FIX "homeproxy-hosts" "$HP_CLIENT" sed -i 's/hosts = data\[2\]?\.hosts;/hosts = data[2];/' "$HP_CLIENT"
