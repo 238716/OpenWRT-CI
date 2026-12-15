@@ -38,6 +38,12 @@ FIX "theme-aurora" "$AURORA_PATH" find "$AURORA_PATH" -type f -name '*.template'
 #修改natmapt菜单位置
 NATMAPT_FILE="$PACKAGE_PATH/luci-app-natmapt/root/usr/share/luci/menu.d/luci-app-natmap.json"
 FIX "natmapt" "$NATMAPT_FILE" sed -i "s/network/services/g" "$NATMAPT_FILE"
+#移除系统菜单里的"插件"页
+PLUGINS_MENU="$FEEDS_PATH/luci/modules/luci-mod-system/root/usr/share/luci/menu.d/luci-mod-system.json"
+FIX "plugins-menu" "$PLUGINS_MENU" bash -c 'jq "del(.[\"admin/system/plugins\"])" "$1" > "$1.new" && mv "$1.new" "$1"' _ "$PLUGINS_MENU"
+
+PLUGINS_VIEW="$FEEDS_PATH/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/plugins.js"
+FIX "plugins-view" "$PLUGINS_VIEW" rm -f "$PLUGINS_VIEW"
 #状态页概览显示 CPU 频率
 CPUFREQ_INC="$FEEDS_PATH/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/15_cpufreq.js"
 CPUFREQ_ACL="$FEEDS_PATH/luci/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-cpufreq-status.json"
