@@ -38,3 +38,69 @@ FIX "theme-aurora" "$AURORA_PATH" find "$AURORA_PATH" -type f -name '*.template'
 #修改natmapt菜单位置
 NATMAPT_FILE="$PACKAGE_PATH/luci-app-natmapt/root/usr/share/luci/menu.d/luci-app-natmap.json"
 FIX "natmapt" "$NATMAPT_FILE" sed -i "s/network/services/g" "$NATMAPT_FILE"
+#状态页概览显示 CPU 频率
+CPUFREQ_INC="$FEEDS_PATH/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/15_cpufreq.js"
+CPUFREQ_ACL="$FEEDS_PATH/luci/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-cpufreq-status.json"
+mkdir -p "$(dirname "$CPUFREQ_INC")" "$(dirname "$CPUFREQ_ACL")"
+
+cat > "$CPUFREQ_INC" <<'EOF'
+'use strict';
+'require baseclass';
+'require fs';
+
+var FREQ_PATHS = [
+	'/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq',
+	'/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq'
+];
+
+return baseclass.extend({
+	title: 'CPU 频率',
+
+	load: function() {
+		return Promise.all(FREQ_PATHS.map(function(p) {
+			return L.resolveDefault(fs.read(p), '');
+		}));
+	},
+
+	render: function(res) {
+		var khz = null;
+
+		for (var i = 0; i < res.length; i++) {
+			var v = (res[i] || '').trim();
+
+			if (/^[0-9]+$/.test(v)) {
+				khz = parseInt(v, 10);
+				break;
+			}
+		}
+
+		var text = (khz != null)
+			? (khz >= 1000000 ? (khz / 1000000).toFixed(2) + ' GHz' : Math.round(khz / 1000) + ' MHz')
+			: '不支持（内核未启用 cpufreq）';
+
+		return E('table', { 'class': 'table' }, [
+			E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'width': '33%' }, [ '当前频率' ]),
+				E('td', { 'class': 'td left' }, [ text ])
+			])
+		]);
+	}
+});
+EOF
+
+cat > "$CPUFREQ_ACL" <<'EOF'
+{
+	"luci-cpufreq-status": {
+		"description": "Grant read access to CPU frequency sysfs entries",
+		"read": {
+			"file": {
+				"/sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq": [ "read" ],
+				"/sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq": [ "read" ]
+			},
+			"ubus": {
+				"file": [ "read" ]
+			}
+		}
+	}
+}
+EOF
